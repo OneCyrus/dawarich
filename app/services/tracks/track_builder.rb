@@ -63,7 +63,8 @@ module Tracks::TrackBuilder
                                skip_segment_detection: false, orphan_only: false)
     if orphan_only
       return create_track_from_orphan_points(points, tracker_id: tracker_id,
-                                            skip_segment_detection: skip_segment_detection)
+                                             skip_segment_detection: skip_segment_detection,
+                                             pre_calculated_distance: pre_calculated_distance)
     end
 
     if points.any?(&:stationary_presence?)
@@ -119,7 +120,8 @@ module Tracks::TrackBuilder
   # Lock in ID order, then re-read ownership under the lock before calculating
   # metadata. Filtering only the final UPDATE would leave a phantom path/track.
   # Boundary merges deliberately use the default path to move owned points.
-  def create_track_from_orphan_points(points, tracker_id:, skip_segment_detection:)
+  def create_track_from_orphan_points(points, tracker_id:, skip_segment_detection:,
+                                      pre_calculated_distance: nil)
     singleton = nil
     track = Point.transaction do
       orphans = Point.route_observations.where(user_id: user.id, id: points.map(&:id), track_id: nil)
@@ -132,7 +134,18 @@ module Tracks::TrackBuilder
       end
       next if orphans.empty?
 
-      distance = Point.calculate_distance_for_array_geocoder(orphans, :m)
+      # Callers that already walked these points (TimeChunkProcessorJob computes
+      # the distance to validate it, then arrives here with orphan_only: true)
+      # had that result thrown away and recomputed over the same array. Reuse it
+      # when the point set is unchanged.
+      # Only reuse it when the locked set is exactly the set the caller measured:
+      # the query filters on `track_id: nil`, so a concurrent chunk can legitimately
+      # hand back fewer rows and the distance would no longer describe them.
+      same_points = pre_calculated_distance &&
+                    orphans.size == points.size &&
+                    orphans.map(&:id).sort == points.map(&:id).sort
+      distance = same_points ? pre_calculated_distance
+                             : Point.calculate_distance_for_array_geocoder(orphans, :m)
       create_track_from_points(orphans, distance, tracker_id: tracker_id,
                                skip_segment_detection: skip_segment_detection)
     end
