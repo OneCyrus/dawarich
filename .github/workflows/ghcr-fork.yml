@@ -37,6 +37,12 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Resolve tag
+        id: tag
+        # A branch named image/foo yields "image/foo", and a slash is not valid
+        # in a Docker tag (invalid reference format). Flatten it.
+        run: echo "tag=${GITHUB_REF_NAME//\//-}" >> "$GITHUB_OUTPUT"
+
       - name: Build and push
         uses: docker/build-push-action@v6
         with:
@@ -45,7 +51,7 @@ jobs:
           platforms: linux/arm64
           push: true
           tags: |
-            ghcr.io/${{ github.repository_owner }}/dawarich:${{ github.ref_name }}
+            ghcr.io/${{ github.repository_owner }}/dawarich:${{ steps.tag.outputs.tag }}
             ghcr.io/${{ github.repository_owner }}/dawarich:${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
