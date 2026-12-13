@@ -59,7 +59,7 @@ RSpec.describe 'track pipeline peak memory', if: ENV['PROFILE_PEAK'] do
   let(:days) { Integer(ENV.fetch('PROFILE_DAYS', 30)) }
   let(:interval_seconds) { Integer(ENV.fetch('PROFILE_INTERVAL', 60)) }
   let(:user) { create(:user) }
-  let(:base_time) { Time.zone.parse('2026-01-01 00:00:00') }
+  let(:base_time) { Time.utc(2026, 1, 1) }
 
   def seed_points(count)
     rows = Array.new(count) do |i|
