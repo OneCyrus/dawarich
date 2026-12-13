@@ -134,18 +134,19 @@ module Tracks::TrackBuilder
       end
       next if orphans.empty?
 
-      # Callers that already walked these points (TimeChunkProcessorJob computes
-      # the distance to validate it, then arrives here with orphan_only: true)
-      # had that result thrown away and recomputed over the same array. Reuse it
-      # when the point set is unchanged.
-      # Only reuse it when the locked set is exactly the set the caller measured:
-      # the query filters on `track_id: nil`, so a concurrent chunk can legitimately
-      # hand back fewer rows and the distance would no longer describe them.
+      # Reuse the caller's distance when the locked set is exactly the set it
+      # measured. TimeChunkProcessorJob already walks these points to validate
+      # the segment, and that result used to be discarded and recomputed here.
+      # The query filters on `track_id: nil`, so a concurrent chunk can legitimately
+      # hand back fewer rows, and then the distance no longer describes them.
       same_points = pre_calculated_distance &&
                     orphans.size == points.size &&
                     orphans.map(&:id).sort == points.map(&:id).sort
-      distance = same_points ? pre_calculated_distance
-                             : Point.calculate_distance_for_array_geocoder(orphans, :m)
+      distance = if same_points
+                   pre_calculated_distance
+                 else
+                   Point.calculate_distance_for_array_geocoder(orphans, :m)
+                 end
       create_track_from_points(orphans, distance, tracker_id: tracker_id,
                                skip_segment_detection: skip_segment_detection)
     end
