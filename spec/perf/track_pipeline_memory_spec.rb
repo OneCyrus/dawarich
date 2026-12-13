@@ -31,13 +31,13 @@ module PeakMemory
 
   # VmHWM cannot be reset, so a second sample in the same process would report
   # the first one's peak. Each scenario therefore forks.
-  def measure
+  def measure(&block)
     reader, writer = IO.pipe
     pid = fork do
       reader.close
       GC.start
       before = peak_kb
-      yield
+      block.call
       writer.write((peak_kb - before).to_s)
       writer.close
       exit!(0)
@@ -49,8 +49,8 @@ module PeakMemory
     delta
   end
 
-  def mb(kb)
-    (kb / 1024.0).round(1)
+  def mb(kilobytes)
+    (kilobytes / 1024.0).round(1)
   end
 end
 
