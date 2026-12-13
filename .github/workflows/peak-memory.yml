@@ -1,0 +1,76 @@
+name: Peak memory trace
+
+# Measures peak RSS of the track-generation pipeline so a memory change can be
+# compared with the shape it replaced instead of argued about in review.
+#
+# Run manually with different PROFILE_DAYS values to see how peak scales with the
+# size of a sync, which is the question that matters for a small host: does peak
+# grow with the backlog, or is it bounded by the per-job window?
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Days of history to seed"
+        required: false
+        default: "30"
+      interval:
+        description: "Seconds between points"
+        required: false
+        default: "60"
+  pull_request:
+    paths:
+      - "app/jobs/tracks/**"
+      - "app/services/tracks/**"
+      - "app/services/imports/**"
+      - "app/models/concerns/distanceable.rb"
+
+permissions:
+  contents: read
+
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgis/postgis:17-3.5-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: dawarich_test
+        ports:
+          - 5432:5432
+        options: --health-cmd="pg_isready -U postgres" --health-interval=10s --health-timeout=5s --health-retries=5
+      redis:
+        image: redis
+        ports:
+          - 6379:6379
+
+    env:
+      RAILS_ENV: test
+      DATABASE_HOST: localhost
+      DATABASE_PORT: "5432"
+      DATABASE_USERNAME: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_NAME: dawarich_test
+      REDIS_URL: redis://localhost:6379
+      PROFILE_PEAK: "1"
+      PROFILE_DAYS: ${{ inputs.days || '30' }}
+      PROFILE_INTERVAL: ${{ inputs.interval || '60' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1.346.0
+        with:
+          bundler-cache: true
+
+      - name: Prepare database
+        run: bundle exec rails db:create db:schema:load
+
+      - name: Profile peak memory
+        run: bundle exec rspec spec/perf/track_pipeline_memory_spec.rb
+
+      - name: Summarise
+        if: always()
+        run: echo "See the [profile] lines above for peak RSS per phase." >> "$GITHUB_STEP_SUMMARY"

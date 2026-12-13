@@ -1,0 +1,103 @@
+# frozen_string_literal: true
+
+# Peak-memory profiling for the track-generation pipeline.
+#
+# Run with:
+#   PROFILE_PEAK=1 bundle exec rspec spec/perf/track_pipeline_memory_spec.rb
+#
+# The suite is skipped by default: it seeds thousands of points and is far too
+# slow for normal runs, and it is a measurement, not an assertion about
+# correctness. It exists so a change to the import or track pipeline can be
+# compared against the previous shape instead of argued about.
+#
+# Peak is read from the kernel rather than guessed: VmHWM is the high-water mark
+# of resident memory for this process, so it catches a spike that has already
+# been freed again by the time a sample is taken.
+module PeakMemory
+  module_function
+
+  def rss_kb
+    File.read('/proc/self/status')[/^VmRSS:\s+(\d+)/, 1].to_i
+  rescue StandardError
+    0
+  end
+
+  # High-water mark: the largest RSS this process has ever reached.
+  def peak_kb
+    File.read('/proc/self/status')[/^VmHWM:\s+(\d+)/, 1].to_i
+  rescue StandardError
+    0
+  end
+
+  # VmHWM cannot be reset, so a second sample in the same process would report
+  # the first one's peak. Each scenario therefore forks.
+  def measure
+    reader, writer = IO.pipe
+    pid = fork do
+      reader.close
+      GC.start
+      before = peak_kb
+      yield
+      writer.write((peak_kb - before).to_s)
+      writer.close
+      exit!(0)
+    end
+    writer.close
+    delta = reader.read.to_i
+    reader.close
+    Process.wait(pid)
+    delta
+  end
+
+  def mb(kb)
+    (kb / 1024.0).round(1)
+  end
+end
+
+RSpec.describe 'track pipeline peak memory', if: ENV['PROFILE_PEAK'] do
+  # 30 days of one point per minute: a realistic long iOS sync backlog.
+  let(:days) { Integer(ENV.fetch('PROFILE_DAYS', 30)) }
+  let(:interval_seconds) { Integer(ENV.fetch('PROFILE_INTERVAL', 60)) }
+  let(:user) { create(:user) }
+  let(:base_time) { Time.zone.parse('2026-01-01 00:00:00') }
+
+  def seed_points(count)
+    rows = Array.new(count) do |i|
+      ts = base_time.to_i + (i * interval_seconds)
+      {
+        user_id: user.id,
+        timestamp: ts,
+        # tracker_id is derived from the point's source, not a column on points,
+        # so seed only real columns here.
+        lonlat: "POINT(13.3#{i % 90} 52.5#{i % 90})",
+        created_at: Time.current,
+        updated_at: Time.current
+      }
+    end
+    rows.each_slice(5_000) { |slice| Point.insert_all(slice) }
+  end
+
+  before do
+    seed_points(days * 24 * 3600 / interval_seconds)
+  end
+
+  it 'reports peak RSS for a full generation pass' do
+    taken = PeakMemory.measure do
+      Tracks::ParallelGenerator.new(user, mode: :bulk).call
+    end
+    puts format('[profile] %<days>d days @ %<sec>ds: peak +%<mb>.1f MB for %<points>d points',
+                days: days, sec: interval_seconds, mb: PeakMemory.mb(taken),
+                points: user.points.count)
+    expect(taken).to be > 0
+  end
+
+  it 'reports peak RSS for the boundary merge step' do
+    Tracks::ParallelGenerator.new(user, mode: :bulk).call
+    taken = PeakMemory.measure do
+      Tracks::BoundaryDetector.new(user).resolve_cross_chunk_tracks
+    end
+    puts format('[profile] boundary merge: peak +%<mb>.1f MB over %<tracks>d tracks',
+                mb: PeakMemory.mb(taken), tracks: user.tracks.count)
+    expect(taken).to be >= 0
+  end
+end
