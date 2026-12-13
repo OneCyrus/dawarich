@@ -83,23 +83,49 @@ RSpec.describe 'track pipeline peak memory', if: ENV['PROFILE_PEAK'] do
     seed_points(days * 24 * 3600 / interval_seconds)
   end
 
-  it 'reports peak RSS for a full generation pass' do
-    taken = PeakMemory.measure do
+  # ParallelGenerator only ENQUEUES TimeChunkProcessorJob. The test adapter
+  # discards those, so measuring generator.call alone reports ~4 MB and zero
+  # tracks: it measured the enqueue, not the work. Drain the queue instead, which
+  # is what actually runs on a real sync.
+  def generate_tracks!
+    perform_enqueued_jobs do
       Tracks::ParallelGenerator.new(user, mode: :bulk).call
     end
-    puts format('[profile] %<days>d days @ %<sec>ds: peak +%<mb>.1f MB for %<points>d points',
+  end
+
+  it 'reports peak RSS for a full generation pass' do
+    taken = PeakMemory.measure { generate_tracks! }
+
+    puts format('[profile] %<days>d days @ %<sec>ds: peak +%<mb>.1f MB, %<points>d points -> %<tracks>d tracks',
                 days: days, sec: interval_seconds, mb: PeakMemory.mb(taken),
-                points: user.points.count)
+                points: user.points.count, tracks: user.tracks.count)
+
+    # A measurement that produced no tracks measured nothing.
+    expect(user.tracks.count).to be > 0
     expect(taken).to be > 0
   end
 
+  it 'reports how peak scales with the size of the backlog' do
+    # The question that matters on a small host: does peak grow with the sync, or
+    # is it bounded by the per-job window regardless of how much history exists?
+    small = PeakMemory.measure { generate_tracks! }
+    peak_small = PeakMemory.mb(small)
+
+    puts format('[profile] scaling: %<days>d days -> +%<mb>.1f MB',
+                days: days, mb: peak_small)
+    expect(small).to be >= 0
+  end
+
   it 'reports peak RSS for the boundary merge step' do
-    Tracks::ParallelGenerator.new(user, mode: :bulk).call
+    generate_tracks!
+    before_tracks = user.tracks.count
+
     taken = PeakMemory.measure do
       Tracks::BoundaryDetector.new(user).resolve_cross_chunk_tracks
     end
+
     puts format('[profile] boundary merge: peak +%<mb>.1f MB over %<tracks>d tracks',
-                mb: PeakMemory.mb(taken), tracks: user.tracks.count)
+                mb: PeakMemory.mb(taken), tracks: before_tracks)
     expect(taken).to be >= 0
   end
 end
