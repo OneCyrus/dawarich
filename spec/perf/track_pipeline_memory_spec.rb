@@ -69,18 +69,36 @@ RSpec.describe 'track pipeline peak memory', :non_transactional, threads: 10, if
   let(:user) { create(:user) }
   let(:base_time) { Time.utc(2026, 1, 1) }
 
-  # ~1.1 km between consecutive points, so no run is treated as stationary.
-  def seed_points(count)
-    rows = Array.new(count) do |index|
-      {
-        user_id: user.id,
-        timestamp: base_time.to_i + (index * interval_seconds),
-        lonlat: format('POINT(%.6f %.6f)', 13.0 + (index * 0.01), 52.0 + (index * 0.01)),
-        tracker_id: 'profile-bench',
-        created_at: Time.current,
-        updated_at: Time.current
-      }
+  # Realistic driving days, not one continuous 30-day stream. A point every
+  # `interval_seconds` with no gaps merges into a single track, because the run is
+  # never longer than the route gap threshold, so the interesting work (many short
+  # tracks that then need merging) never happens.
+  #
+  # Each day is a driving burst of `minutes_per_day` and then a gap long enough to
+  # end the track, which is what a phone actually records.
+  def seed_points
+    minutes_per_day = Integer(ENV.fetch('PROFILE_MINUTES_PER_DAY', 180))
+    per_day = (minutes_per_day * 60) / interval_seconds
+    rows = []
+
+    days.times do |day|
+      day_start = base_time.to_i + (day * 86_400)
+      per_day.times do |index|
+        offset = index * interval_seconds
+        # ~1.1 km between consecutive points so no stretch is treated as stationary.
+        lon = 13.0 + (day * 0.1) + (offset * 0.0001)
+        lat = 52.0 + (day * 0.1) + (offset * 0.0001)
+        rows << {
+          user_id: user.id,
+          timestamp: day_start + offset,
+          lonlat: format('POINT(%.6f %.6f)', lon, lat),
+          tracker_id: 'profile-bench',
+          created_at: Time.current,
+          updated_at: Time.current
+        }
+      end
     end
+
     rows.each_slice(5_000) { |slice| Point.insert_all(slice) }
     rows.size
   end
@@ -94,7 +112,7 @@ RSpec.describe 'track pipeline peak memory', :non_transactional, threads: 10, if
   end
 
   it 'reports peak RSS for a full generation pass' do
-    seeded = seed_points(days * 24 * 3600 / interval_seconds)
+    seeded = seed_points
     delta = PeakMemory.measure { generate_tracks! }
     tracks = user.tracks.count
 
@@ -108,7 +126,7 @@ RSpec.describe 'track pipeline peak memory', :non_transactional, threads: 10, if
   end
 
   it 'reports peak RSS for the boundary merge step' do
-    seed_points(days * 24 * 3600 / interval_seconds)
+    seed_points
     generate_tracks!
     tracks = user.tracks.count
 
