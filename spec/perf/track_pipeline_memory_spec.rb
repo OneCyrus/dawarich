@@ -69,9 +69,10 @@ RSpec.describe 'track pipeline peak memory', if: ENV['PROFILE_PEAK'] do
       {
         user_id: user.id,
         timestamp: ts,
-        # tracker_id is derived from the point's source, not a column on points,
-        # so seed only real columns here.
-        lonlat: "POINT(13.3#{i % 90} 52.5#{i % 90})",
+        lonlat: "POINT(13.#{i % 90}0 52.#{i % 90}0)",
+        # tracker_id is a real column on points. Without it every point groups
+        # under the same empty tracker, and the chunk processor created no tracks.
+        tracker_id: 'profile-bench',
         created_at: Time.current,
         updated_at: Time.current
       }
