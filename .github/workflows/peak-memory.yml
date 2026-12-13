@@ -1,0 +1,80 @@
+name: Peak memory benchmark
+
+# Measures peak RSS of the track-generation pipeline so a memory change can be
+# reported with numbers instead of argued about.
+#
+# Manual runs accept a day count, which answers the question that decides whether
+# the per-job window or the backlog is what grows: run 7, 30 and 90 days and
+# compare.
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Days of history to seed"
+        required: false
+        default: "30"
+      interval:
+        description: "Seconds between points"
+        required: false
+        default: "60"
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgis/postgis:17-3.5-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: dawarich_test
+        ports:
+          - 5432:5432
+        options: --health-cmd="pg_isready -U postgres" --health-interval=10s --health-timeout=5s --health-retries=5
+      redis:
+        image: redis
+        ports:
+          - 6379:6379
+
+    env:
+      RAILS_ENV: test
+      DATABASE_HOST: localhost
+      DATABASE_PORT: "5432"
+      DATABASE_USERNAME: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_NAME: dawarich_test
+      REDIS_URL: redis://localhost:6379
+      # The :non_transactional tag needs a pool at least as wide as its threads.
+      RAILS_MAX_THREADS: "10"
+      PROFILE_PEAK: "1"
+      PROFILE_DAYS: ${{ inputs.days || '30' }}
+      PROFILE_INTERVAL: ${{ inputs.interval || '60' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1.346.0
+        with:
+          bundler-cache: true
+
+      - name: Prepare database
+        run: bundle exec rails db:create db:schema:load
+
+      - name: Benchmark
+        run: |
+          bundle exec rspec spec/perf/track_pipeline_memory_spec.rb 2>&1 | tee bench.log
+
+      - name: Publish result
+        if: always()
+        run: |
+          {
+            echo "### Peak memory — ${{ inputs.days || '30' }} days @ ${{ inputs.interval || '60' }}s"
+            echo ''
+            echo '```'
+            grep -E '^\[bench\]' bench.log || echo 'no [bench] lines: the run did not produce a measurement'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

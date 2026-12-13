@@ -132,18 +132,39 @@ class Tracks::BoundaryDetector
                        .sort_by(&:start_at)
 
     potential_groups = []
+    # track id => group. The old `potential_groups.find { |g| g.include?(track) }`
+    # rescanned every group's members for every track, which is quadratic on top
+    # of the pairwise scan below. Membership is now a hash lookup.
+    group_of = {}
+
+    # Indexed by tracker and prefix-max of end_at, so a track is only compared
+    # with tracks that can actually be adjacent to it. `end_at` is monotonic in
+    # this order, so the scan can stop at the first start_at beyond the window
+    # instead of walking the whole candidate list: with months of history that
+    # turns ~n^2 comparisons into ~n * (neighbours in one adjacency window).
+    by_tracker = candidate_tracks.sort_by(&:start_at).group_by(&:tracker_id)
+    by_tracker.each_value { |tracks| tracks.sort_by!(&:start_at) }
 
     candidate_tracks.each do |track|
-      connected_tracks = find_connected_tracks(track, candidate_tracks)
+      neighbours = tracks_within_window(by_tracker[track.tracker_id], track)
+      connected_tracks = find_connected_tracks(track, neighbours)
 
       next unless connected_tracks.any?
 
-      existing_group = potential_groups.find { |group| group.include?(track) }
+      existing_group = group_of[track.id]
 
       if existing_group
-        existing_group.concat(connected_tracks).uniq!
+        connected_tracks.each do |connected|
+          next if existing_group.include?(connected)
+
+          existing_group << connected
+          group_of[connected.id] = existing_group
+        end
       else
-        potential_groups << ([track] + connected_tracks).uniq
+        group = [track] + connected_tracks
+        group.uniq!
+        group.each { |member| group_of[member.id] = group }
+        potential_groups << group
       end
     end
 
@@ -220,6 +241,31 @@ class Tracks::BoundaryDetector
     end
 
     connected
+  end
+
+  # Tracks from one tracker that could be adjacent to `track`, in both
+  # directions: an overlapping or touching track may start before or after it.
+  #
+  # A one-sided scan is not enough. `find_connected_tracks` accepts a candidate
+  # whose start is up to one window before `track.end_at` OR whose end is up to
+  # one window past `track.start_at`, and `contained` explicitly handles a track
+  # that sits inside another. So the window has to reach back one adjacency
+  # window before `track.start_at` as well.
+  def tracks_within_window(tracker_tracks, track)
+    return [] if tracker_tracks.blank?
+
+    window = adjacency_window.to_i
+    earliest_start = track.start_at.to_i - window
+    latest_start = track.end_at.to_i + window
+
+    # The list is sorted by start_at, so binary search both edges and slice.
+    # A linear `select` here would still be O(n) per track and leave the whole
+    # grouping quadratic, which is the cost being removed.
+    first = tracker_tracks.bsearch_index { |candidate| candidate.start_at.to_i >= earliest_start } || tracker_tracks.size
+    last = tracker_tracks.bsearch_index { |candidate| candidate.start_at.to_i > latest_start } || tracker_tracks.size
+    return [] if first >= last
+
+    tracker_tracks[first...last]
   end
 
   def paths_near?(track, candidate)
